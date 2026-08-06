@@ -64,6 +64,55 @@ def test_cli_json_emits_artifact_paths(tmp_path: Path, capsys: pytest.CaptureFix
         assert Path(payload[key]).exists(), f"artifact path does not exist: {payload[key]}"
 
 
+def test_cli_effect_col_reports_a_non_formality_sweep(tmp_path: Path) -> None:
+    pytest.importorskip("matplotlib")
+    # The real M0 artifacts with the effect column renamed: same numbers, so a
+    # `sentiment` sweep must render exactly like the `formality` one.
+    dose = tmp_path / "dose_sentiment.csv"
+    layer = tmp_path / "layer_sentiment.csv"
+    dose.write_text(_DOSE.read_text().replace("formality", "sentiment", 1))
+    layer.write_text(_LAYER.read_text().replace("formality", "sentiment", 1))
+
+    out = tmp_path / "card"
+    rc = cli.main(
+        [
+            "--dose-csv",
+            str(dose),
+            "--layer-csv",
+            str(layer),
+            "--out",
+            str(out),
+            "--effect-col",
+            "sentiment",
+        ]
+    )
+    assert rc == 0
+    assert (out / "report.md").exists()
+
+    reference = tmp_path / "reference"
+    assert (
+        cli.main(["--dose-csv", str(_DOSE), "--layer-csv", str(_LAYER), "--out", str(reference)])
+        == 0
+    )
+    assert (out / "report.md").read_text() == (reference / "report.md").read_text()
+
+
+def test_cli_effect_col_unknown_column_is_reported(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="missing columns"):
+        cli.main(
+            [
+                "--dose-csv",
+                str(_DOSE),
+                "--layer-csv",
+                str(_LAYER),
+                "--out",
+                str(tmp_path / "o"),
+                "--effect-col",
+                "no_such_column",
+            ]
+        )
+
+
 def test_cli_errors_on_missing_csv(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         cli.main(["--dose-csv", str(tmp_path / "nope.csv"), "--out", str(tmp_path / "o")])

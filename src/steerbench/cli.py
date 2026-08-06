@@ -95,6 +95,15 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="side-effects CSV (benchmark,unsteered_acc,steered_acc); optional",
     )
+    parser.add_argument(
+        "--effect-col",
+        default=report.DEFAULT_EFFECT_COLUMN,
+        metavar="NAME",
+        help=(
+            "behaviour column to read from both sweep CSVs "
+            f"(default: {report.DEFAULT_EFFECT_COLUMN}; e.g. sentiment, verbosity)"
+        ),
+    )
     parser.add_argument("--out", type=Path, default=Path("report_out"), help="output directory")
     parser.add_argument("--stem", default="report", help="output filename stem")
     parser.add_argument(
@@ -139,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
         side_csv=side_csv,
         out_dir=args.out,
         stem=args.stem,
+        effect_column=args.effect_col,
     )
     if args.json:
         print(json.dumps({kind: str(path) for kind, path in outputs.items()}))

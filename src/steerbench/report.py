@@ -18,16 +18,21 @@ across seeds itself:
 
       coeff,seed,alpha_norm,formality,repetition,ppl
 
-  ``effect`` = ``formality``; coherence = the pair ``ppl`` (lower = better) and
-  ``repetition`` (higher = worse). ``alpha_norm`` is ignored. Extra columns are
-  tolerated; the required set is ``{coeff, seed, formality, repetition, ppl}``.
+  ``effect`` = ``formality`` by default; coherence = the pair ``ppl`` (lower =
+  better) and ``repetition`` (higher = worse). ``alpha_norm`` is ignored. Extra
+  columns are tolerated; the required set is
+  ``{coeff, seed, <effect column>, repetition, ppl}``. The effect column is
+  selectable (``effect_column=`` / ``steer-report --effect-col``) so a sweep of
+  another shipped concept — ``sentiment``, ``verbosity`` — reports without
+  editing this module.
 * layer-sweep (``artifacts/layer_sweep_coeff.csv``) — one row per (layer, seed)::
 
       layer,layer_pos,seed,dir_norm,formality,repetition,ppl
 
-  Same effect/coherence tail keyed on ``layer``. ``dir_norm`` (per-layer
-  direction L2, ~1.0 since repeng unit-normalises) and ``layer_pos`` are
-  ignored. :func:`analyze_layers` flags coherent-peak vs degenerate-trap layers.
+  Same effect/coherence tail keyed on ``layer``, with the same selectable
+  effect column. ``dir_norm`` (per-layer direction L2, ~1.0 since repeng
+  unit-normalises) and ``layer_pos`` are ignored. :func:`analyze_layers` flags
+  coherent-peak vs degenerate-trap layers.
 * side-effects — one row per benchmark::
 
       benchmark,unsteered_acc,steered_acc
@@ -187,11 +192,14 @@ class ReportData:
 
 # Column names in the M0 sweep CSV. The producer emits one RAW row per seed
 # (no pre-aggregated mean/std); this reader computes mean±std across seeds.
-# ``effect`` = formality; coherence is the pair (ppl, repetition).
-_COL_EFFECT = "formality"
+# Coherence is the pair (ppl, repetition); the effect column is per-concept and
+# is chosen by the caller, defaulting to the M0 concept (formality).
+DEFAULT_EFFECT_COLUMN = "formality"
 _COL_PERPLEXITY = "ppl"
 _COL_REPETITION = "repetition"
-_SWEEP_COLUMNS = ("seed", _COL_EFFECT, _COL_REPETITION, _COL_PERPLEXITY)
+# Fixed columns every sweep CSV carries, whatever the concept. The x column
+# (``coeff``/``layer``) and the effect column are added per call.
+_SWEEP_COLUMNS = ("seed", _COL_REPETITION, _COL_PERPLEXITY)
 
 
 @dataclass(frozen=True)
@@ -205,20 +213,31 @@ class _RawRow:
     repetition: float
 
 
-def _read_sweep_rows(path: Path, x_column: str) -> list[_RawRow]:
-    """Parse a raw sweep CSV keyed on ``x_column`` (``coeff`` for dose)."""
+def _read_sweep_rows(
+    path: Path, x_column: str, effect_column: str = DEFAULT_EFFECT_COLUMN
+) -> list[_RawRow]:
+    """Parse a raw sweep CSV keyed on ``x_column`` (``coeff`` for dose).
+
+    ``effect_column`` names the per-concept behaviour column (``formality`` by
+    default). It is checked by the same missing-columns guard as the fixed
+    columns, so naming a column the sweep does not carry fails with the
+    available columns listed rather than a bare ``KeyError`` mid-parse.
+    """
     rows: list[_RawRow] = []
     with path.open(newline="") as fh:
         reader = csv.DictReader(fh)
-        missing = {x_column, *_SWEEP_COLUMNS} - set(reader.fieldnames or [])
+        available = list(reader.fieldnames or [])
+        missing = {x_column, effect_column, *_SWEEP_COLUMNS} - set(available)
         if missing:
-            raise ValueError(f"{path} is missing columns: {sorted(missing)}")
+            raise ValueError(
+                f"{path} is missing columns: {sorted(missing)} (available: {sorted(available)})"
+            )
         for row in reader:
             rows.append(
                 _RawRow(
                     x=float(row[x_column]),
                     seed=int(row["seed"]),
-                    effect=float(row[_COL_EFFECT]),
+                    effect=float(row[effect_column]),
                     perplexity=float(row[_COL_PERPLEXITY]),
                     repetition=float(row[_COL_REPETITION]),
                 )
@@ -255,19 +274,29 @@ def _aggregate(rows: list[_RawRow]) -> list[SweepPoint]:
     return sorted(points, key=lambda p: p.x)
 
 
-def load_dose_curve(path: Path) -> list[SweepPoint]:
-    """Load and aggregate the dose-response CSV (keyed on ``coeff``)."""
-    return _aggregate(_read_sweep_rows(path, "coeff"))
+def load_dose_curve(path: Path, effect_column: str = DEFAULT_EFFECT_COLUMN) -> list[SweepPoint]:
+    """Load and aggregate the dose-response CSV (keyed on ``coeff``).
+
+    ``effect_column`` selects the concept's behaviour column (``formality`` by
+    default; ``sentiment`` and ``verbosity`` are the other shipped concepts).
+    """
+    return _aggregate(_read_sweep_rows(path, "coeff", effect_column))
 
 
-def load_layer_curve(path: Path, x_column: str = "layer") -> list[SweepPoint]:
+def load_layer_curve(
+    path: Path,
+    x_column: str = "layer",
+    effect_column: str = DEFAULT_EFFECT_COLUMN,
+) -> list[SweepPoint]:
     """Load and aggregate the layer-sweep CSV (keyed on ``layer``).
 
-    Columns ``layer,layer_pos,seed,dir_norm,formality,repetition,ppl``;
-    ``layer_pos``/``dir_norm`` are ignored (extra columns tolerated). Pair with
-    :func:`analyze_layers` to locate coherent peaks and degenerate traps.
+    Columns ``layer,layer_pos,seed,<effect>,repetition,ppl``;
+    ``layer_pos``/``dir_norm`` are ignored (extra columns tolerated).
+    ``effect_column`` selects the concept's behaviour column, as for
+    :func:`load_dose_curve`. Pair with :func:`analyze_layers` to locate
+    coherent peaks and degenerate traps.
     """
-    return _aggregate(_read_sweep_rows(path, x_column))
+    return _aggregate(_read_sweep_rows(path, x_column, effect_column))
 
 
 def load_side_effects(path: Path) -> list[SideEffect]:
@@ -768,16 +797,20 @@ def build_report(
     side_csv: Path,
     out_dir: Path,
     stem: str = "report",
+    effect_column: str = DEFAULT_EFFECT_COLUMN,
 ) -> dict[str, Path]:
     """Load CSVs, plot, and write ``<stem>.md`` + ``<stem>.html`` (+ PNGs).
+
+    ``effect_column`` selects the behaviour column read from both sweep CSVs
+    (``formality`` by default); it must be present in both.
 
     Requires ``matplotlib``. Returns the written paths keyed by artefact
     (``markdown``, ``html``, ``dose_png``, ``layer_png``). The markdown
     references the sidecar PNGs; the HTML embeds them so it travels as one file.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    dose = load_dose_curve(dose_csv)
-    layer = load_layer_curve(layer_csv)
+    dose = load_dose_curve(dose_csv, effect_column=effect_column)
+    layer = load_layer_curve(layer_csv, effect_column=effect_column)
     side_effects = load_side_effects(side_csv)
     data = ReportData(
         dose=dose,

@@ -126,6 +126,41 @@ def test_missing_column_raises(tmp_path: Path) -> None:
         load_dose_curve(bad)
 
 
+def test_effect_column_is_selectable(tmp_path: Path) -> None:
+    # Same schema as the M0 sweep, but for another shipped concept: the effect
+    # column is `sentiment`, not `formality`.
+    csv_path = tmp_path / "sentiment_dose.csv"
+    csv_path.write_text(DOSE_CSV.replace("formality", "sentiment"))
+
+    dose = load_dose_curve(csv_path, effect_column="sentiment")
+    assert [p.x for p in dose] == [-20.0, 0.0, 20.0, 40.0]
+    assert dose[1].effect.mean == pytest.approx(4.5)  # mean of 4.4, 4.5, 4.6
+    assert dose[1].perplexity.mean == pytest.approx(10.0)  # coherence unchanged
+
+    layer_path = tmp_path / "sentiment_layer.csv"
+    layer_path.write_text(LAYER_CSV.replace("formality", "sentiment"))
+    layer = load_layer_curve(layer_path, effect_column="sentiment")
+    assert [p.x for p in layer] == [1.0, 2.0, 13.0, 14.0, 20.0]
+
+
+def test_effect_column_defaults_to_formality(tmp_path: Path) -> None:
+    # Default is unchanged, so a sweep without a `formality` column still fails
+    # the missing-columns guard rather than silently reading something else.
+    csv_path = tmp_path / "sentiment_dose.csv"
+    csv_path.write_text(DOSE_CSV.replace("formality", "sentiment"))
+    with pytest.raises(ValueError, match="missing columns"):
+        load_dose_curve(csv_path)
+
+
+def test_unknown_effect_column_names_the_available_columns(csvs: tuple[Path, Path, Path]) -> None:
+    with pytest.raises(ValueError) as excinfo:
+        load_dose_curve(csvs[0], effect_column="verbosity")
+    message = str(excinfo.value)
+    assert "'verbosity'" in message  # what was asked for
+    assert "available" in message
+    assert "'formality'" in message  # what the CSV actually carries
+
+
 # --------------------------------------------------------------------------- #
 # Analysis — sweet spot + cliff
 # --------------------------------------------------------------------------- #
