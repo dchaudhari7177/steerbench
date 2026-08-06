@@ -208,7 +208,7 @@ class _RawRow:
 def _read_sweep_rows(path: Path, x_column: str) -> list[_RawRow]:
     """Parse a raw sweep CSV keyed on ``x_column`` (``coeff`` for dose)."""
     rows: list[_RawRow] = []
-    with path.open(newline="") as fh:
+    with path.open(newline="", encoding="utf-8") as fh:
         reader = csv.DictReader(fh)
         missing = {x_column, *_SWEEP_COLUMNS} - set(reader.fieldnames or [])
         if missing:
@@ -273,7 +273,7 @@ def load_layer_curve(path: Path, x_column: str = "layer") -> list[SweepPoint]:
 def load_side_effects(path: Path) -> list[SideEffect]:
     """Parse the side-effect CSV (benchmark, unsteered_acc, steered_acc)."""
     effects: list[SideEffect] = []
-    with path.open(newline="") as fh:
+    with path.open(newline="", encoding="utf-8") as fh:
         reader = csv.DictReader(fh)
         required = {"benchmark", "unsteered_acc", "steered_acc"}
         missing = required - set(reader.fieldnames or [])
@@ -796,8 +796,15 @@ def build_report(
 
     md_path = out_dir / f"{stem}.md"
     html_path = out_dir / f"{stem}.html"
-    md_path.write_text(render_markdown(data, dose_png_path.name, layer_png_path.name))
-    html_path.write_text(render_html(data, dose_png, layer_png))
+    # UTF-8 explicitly: the card carries non-ASCII (the Δ column header, the ⚠️
+    # trap warnings, ± in prose), and Path.write_text otherwise uses the
+    # platform's locale encoding — cp1252 on a default Windows install, which
+    # cannot encode them. The HTML also declares charset=utf-8, so writing it
+    # in anything else would be self-contradictory.
+    md_path.write_text(
+        render_markdown(data, dose_png_path.name, layer_png_path.name), encoding="utf-8"
+    )
+    html_path.write_text(render_html(data, dose_png, layer_png), encoding="utf-8")
 
     return {
         "markdown": md_path,

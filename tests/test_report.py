@@ -259,6 +259,77 @@ def test_render_html_self_contained(data: ReportData) -> None:
     assert "Degenerate trap at layer 1" in html
 
 
+def test_report_files_are_written_as_utf8(csvs: tuple[Path, Path, Path]) -> None:
+    # The card is not ASCII: the side-effects table header carries Δ and the
+    # trap callouts carry ⚠️. Every text read/write in the package therefore has
+    # to name its encoding — Path.write_text/Path.open otherwise fall back to
+    # the platform locale encoding, which is cp1252 on a stock Windows install
+    # and cannot encode either character (build_report raises UnicodeEncodeError
+    # there).
+    #
+    # Asserting on the written bytes alone would not catch a regression on a
+    # UTF-8 platform, so a fresh interpreter runs the whole path under
+    # -X warn_default_encoding, where io.text_encoding() reports every
+    # unencoded call site as an EncodingWarning attributed to its caller. Only
+    # warnings raised from inside steerbench count; optional third-party
+    # dependencies are not this repo's problem.
+    import subprocess
+    import sys
+    import textwrap
+
+    pytest.importorskip("matplotlib")
+    dose_csv, layer_csv, side_csv = csvs
+    out_dir = dose_csv.parent / "card"
+
+    code = textwrap.dedent(
+        """
+        import sys, warnings
+        from pathlib import Path
+        from steerbench import report as r
+
+        package_dir = Path(r.__file__).resolve().parent
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            written = r.build_report(
+                dose_csv=Path(sys.argv[1]),
+                layer_csv=Path(sys.argv[2]),
+                side_csv=Path(sys.argv[3]),
+                out_dir=Path(sys.argv[4]),
+            )
+
+        offenders = sorted(
+            f"{Path(w.filename).name}:{w.lineno}"
+            for w in caught
+            if issubclass(w.category, EncodingWarning)
+            and package_dir in Path(w.filename).resolve().parents
+        )
+        assert not offenders, "text I/O without an explicit encoding: " + ", ".join(offenders)
+
+        markdown = written["markdown"].read_text(encoding="utf-8")
+        assert "\\u0394" in markdown, "side-effects delta header missing"
+        assert "\\u26a0" in markdown, "degenerate-trap warning missing"
+        html = written["html"].read_text(encoding="utf-8")
+        assert 'charset="utf-8"' in html, "html no longer declares utf-8"
+        assert "\\u26a0" in html, "degenerate-trap callout missing from html"
+        """
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "warn_default_encoding",
+            "-c",
+            code,
+            str(dose_csv),
+            str(layer_csv),
+            str(side_csv),
+            str(out_dir),
+        ],
+        check=True,
+    )
+
+
 def test_no_matplotlib_imported() -> None:
     # The parse/analysis/markdown+html path must stay matplotlib-free. Checked in
     # a fresh interpreter: a global sys.modules check is unreliable in a suite
