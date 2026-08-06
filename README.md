@@ -167,6 +167,11 @@ Consumes vectors produced by [repeng](https://github.com/vgel/repeng) —
 extraction is not reimplemented. Ships benign example concepts (formality,
 sentiment, verbosity).
 
+Writing your own sweep producer, or wiring steerbench to another extraction
+tool? [docs/data-contract.md](docs/data-contract.md) is the canonical reference:
+the exact columns of the three sweep CSVs, the raw-one-row-per-seed convention,
+the coherence directions, and where the repeng boundary sits.
+
 ## Related reading
 
 [Same recipe, different curves: a vector that lied](https://bamdad.substack.com/p/same-recipe-different-curves-a-vector) —

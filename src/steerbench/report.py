@@ -10,9 +10,10 @@ both markdown and a self-contained HTML file:
 3. **Side effects** — steered vs unsteered accuracy on held-out benchmarks.
 4. **Layer sensitivity** — the same vector injected at every layer.
 
-CSV schema (the contract with the M0 ``m0-sweep`` worktree). Rows are RAW —
-one sample per seed, NOT pre-aggregated — and this module computes mean±std
-across seeds itself:
+CSV schema (the contract with the M0 ``m0-sweep`` worktree), summarised below;
+``docs/data-contract.md`` is the canonical write-up and covers the same ground
+for a sweep producer. Rows are RAW — one sample per seed, NOT pre-aggregated —
+and this module computes mean±std across seeds itself:
 
 * dose-response (``artifacts/dose_response.csv``) — one row per (coeff, seed)::
 
