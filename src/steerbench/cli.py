@@ -56,7 +56,7 @@ def _ensure_side_csv(side_csv: Path | None, out_dir: Path) -> Path:
         return side_csv
     out_dir.mkdir(parents=True, exist_ok=True)
     stub = out_dir / "side_effects.csv"
-    stub.write_text("benchmark,unsteered_acc,steered_acc\n")
+    stub.write_text("benchmark,unsteered_acc,steered_acc\n", encoding="utf-8")
     return stub
 
 

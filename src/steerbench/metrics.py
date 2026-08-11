@@ -577,7 +577,7 @@ def load_mmlu_slice(
         raise ValueError(f"n must be >= 1, got {n}")
     path = _cache_path(cache_dir, f"mmlu_{n}_{seed}.json")
     if path.exists():
-        rows = json.loads(path.read_text())[:n]
+        rows = json.loads(path.read_text(encoding="utf-8"))[:n]
         return [
             MMLUExample(question=r["question"], choices=list(r["choices"]), answer=int(r["answer"]))
             for r in rows
@@ -598,7 +598,8 @@ def load_mmlu_slice(
     path.write_text(
         json.dumps(
             [{"question": e.question, "choices": e.choices, "answer": e.answer} for e in examples]
-        )
+        ),
+        encoding="utf-8",
     )
     return examples
 
@@ -617,7 +618,7 @@ def load_gsm8k_slice(
         raise ValueError(f"n must be >= 1, got {n}")
     path = _cache_path(cache_dir, f"gsm8k_{n}_{seed}.json")
     if path.exists():
-        rows = json.loads(path.read_text())[:n]
+        rows = json.loads(path.read_text(encoding="utf-8"))[:n]
         return [GSM8KExample(question=r["question"], answer=str(r["answer"])) for r in rows]
 
     from datasets import load_dataset  # local import: gated optional dependency
@@ -628,7 +629,10 @@ def load_gsm8k_slice(
     for row in ds:
         gold = extract_gsm8k_answer(str(row["answer"]))
         examples.append(GSM8KExample(question=str(row["question"]), answer=gold if gold else ""))
-    path.write_text(json.dumps([{"question": e.question, "answer": e.answer} for e in examples]))
+    path.write_text(
+        json.dumps([{"question": e.question, "answer": e.answer} for e in examples]),
+        encoding="utf-8",
+    )
     return examples
 
 
