@@ -4,6 +4,9 @@ Ingests repeng's native ``ControlVector`` save format (a llama.cpp ``.gguf``
 file) with no conversion pain, and also accepts a plain ``.pt`` mapping of
 ``layer -> tensor`` as a fallback. See ``load_vector`` for format detection.
 
+steerbench *consumes* vectors and does not reimplement extraction; that
+producer/consumer boundary is written up in ``docs/data-contract.md``.
+
 repeng stores directions as ``dict[int, np.ndarray]`` inside a GGUF file with:
 
 * architecture (``general.architecture``) == ``"controlvector"``
