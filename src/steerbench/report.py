@@ -51,7 +51,7 @@ import base64
 import csv
 import statistics
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -171,6 +171,74 @@ class LayerAnalysis:
         return min(xs), max(xs)
 
 
+#: Reproducibility contract: a stochastic result is reported as mean ± std over
+#: at least this many seeds. A card built from fewer says so on its face.
+MIN_SEEDS = 3
+
+
+@dataclass(frozen=True)
+class Provenance:
+    """The conditions a card's numbers were measured under.
+
+    Every field is optional: a CPU-only render from bare CSVs knows the seed
+    count but not the hardware, and a card built without a vector knows neither
+    ``model_id`` nor ``repeng_version``. Missing fields render as ``unknown``
+    rather than failing, so provenance never blocks a report.
+
+    ``n_seeds`` is the *minimum* across dose and layer points, not the mean —
+    the weakest point is what bounds the claim.
+    """
+
+    n_seeds: int | None = None
+    model_id: str | None = None
+    repeng_version: str | None = None
+    hardware: str | None = None
+    wall_clock_s: float | None = None
+
+    @property
+    def below_seed_contract(self) -> bool:
+        """True when the sweep has too few seeds for a mean ± std claim.
+
+        An unknown seed count is *not* a violation — it is unknown, and is
+        rendered as such.
+        """
+        return self.n_seeds is not None and self.n_seeds < MIN_SEEDS
+
+    def as_dict(self) -> dict[str, object]:
+        """Machine-readable form, including the derived contract flags."""
+        return {
+            "n_seeds": self.n_seeds,
+            "model_id": self.model_id,
+            "repeng_version": self.repeng_version,
+            "hardware": self.hardware,
+            "wall_clock_s": self.wall_clock_s,
+            "min_seeds": MIN_SEEDS,
+            "below_seed_contract": self.below_seed_contract,
+        }
+
+
+def min_seeds(*curves: list[SweepPoint]) -> int | None:
+    """Smallest ``n_seeds`` across every point of every curve, or None if empty."""
+    counts = [point.n_seeds for curve in curves for point in curve]
+    return min(counts) if counts else None
+
+
+def provenance_from(
+    dose: list[SweepPoint],
+    layer: list[SweepPoint],
+    base: Provenance | None = None,
+) -> Provenance:
+    """``base`` with ``n_seeds`` derived from the parsed curves.
+
+    The seed count is always recomputed from the data rather than trusted from
+    ``base``, so the number printed on the artifact cannot disagree with the CSVs
+    it was rendered from. Everything else (model, hardware, wall-clock) is
+    knowledge only the caller has, and is passed through untouched.
+    """
+    base = base or Provenance()
+    return replace(base, n_seeds=min_seeds(dose, layer))
+
+
 @dataclass(frozen=True)
 class ReportData:
     """Everything the renderer needs, already parsed and analysed."""
@@ -180,6 +248,7 @@ class ReportData:
     layer: list[SweepPoint]
     layer_analysis: LayerAnalysis
     side_effects: list[SideEffect]
+    provenance: Provenance = field(default_factory=Provenance)
 
 
 # --------------------------------------------------------------------------- #
@@ -631,6 +700,36 @@ def _layer_trap_lines(data: ReportData) -> list[str]:
     ]
 
 
+def _provenance_rows(prov: Provenance) -> list[tuple[str, str]]:
+    """Label/value pairs for the provenance block; absent values read ``unknown``."""
+
+    def shown(value: object) -> str:
+        return "unknown" if value is None else str(value)
+
+    seeds = shown(prov.n_seeds)
+    if prov.n_seeds is not None:
+        seeds = f"{prov.n_seeds} (contract: ≥ {MIN_SEEDS})"
+    wall_clock = "unknown" if prov.wall_clock_s is None else f"{prov.wall_clock_s:.1f} s"
+    return [
+        ("seeds per point (min)", seeds),
+        ("source model", shown(prov.model_id)),
+        ("repeng version", shown(prov.repeng_version)),
+        ("hardware", shown(prov.hardware)),
+        ("sweep wall-clock", wall_clock),
+    ]
+
+
+def _seed_warning(prov: Provenance) -> str | None:
+    """The visible warning for a card built below the seed contract."""
+    if not prov.below_seed_contract:
+        return None
+    return (
+        f"Measured over {prov.n_seeds} seed(s): below the ≥ {MIN_SEEDS}-seed "
+        f"reproducibility contract, so the ± spreads here are not a reliable "
+        f"error estimate."
+    )
+
+
 def render_markdown(data: ReportData, dose_png_name: str, layer_png_name: str) -> str:
     """Assemble the markdown report; images referenced as sidecar PNG files."""
     out: list[str] = ["# Steering report card", ""]
@@ -662,6 +761,15 @@ def render_markdown(data: ReportData, dose_png_name: str, layer_png_name: str) -
     out += [f"- {line}" for line in _layer_peak_lines(data)]
     out += [f"- ⚠️ {line}" for line in _layer_trap_lines(data)]
     out.append("")
+
+    # Provenance last: the conditions the numbers above were measured under.
+    out += ["## Reproducibility", ""]
+    out += ["| field | value |", "|---|---|"]
+    out += [f"| {label} | {value} |" for label, value in _provenance_rows(data.provenance)]
+    out.append("")
+    warning = _seed_warning(data.provenance)
+    if warning is not None:
+        out += [f"⚠️ **{warning}**", ""]
     return "\n".join(out)
 
 
@@ -716,6 +824,14 @@ def render_html(data: ReportData, dose_png: bytes, layer_png: bytes) -> str:
     traps = "".join(
         f'<div class="trap">⚠️ {_html_escape(line)}</div>' for line in _layer_trap_lines(data)
     )
+    prov_rows = "".join(
+        f"<tr><td>{_html_escape(label)}</td><td>{_html_escape(value)}</td></tr>"
+        for label, value in _provenance_rows(data.provenance)
+    )
+    seed_warning = _seed_warning(data.provenance)
+    prov_warning = (
+        "" if seed_warning is None else f'<div class="trap">⚠️ {_html_escape(seed_warning)}</div>'
+    )
 
     return f"""<!doctype html>
 <html lang="en">
@@ -753,6 +869,14 @@ def render_html(data: ReportData, dose_png: bytes, layer_png: bytes) -> str:
 <ul class="peaks">{peaks}</ul>
 {traps}
 </section>
+<section>
+<h2>Reproducibility</h2>
+<table>
+<thead><tr><th>field</th><th>value</th></tr></thead>
+<tbody>{prov_rows}</tbody>
+</table>
+{prov_warning}
+</section>
 </body>
 </html>
 """
@@ -763,18 +887,38 @@ def render_html(data: ReportData, dose_png: bytes, layer_png: bytes) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def summarise_provenance(
+    dose_csv: Path,
+    layer_csv: Path,
+    base: Provenance | None = None,
+) -> Provenance:
+    """Provenance for a pair of sweep CSVs, without rendering anything.
+
+    Lets a caller (the CLI's ``--json``) report the same block the card shows
+    without needing matplotlib. Derives ``n_seeds`` through
+    :func:`provenance_from`, so it agrees with :func:`build_report` by
+    construction.
+    """
+    return provenance_from(load_dose_curve(dose_csv), load_layer_curve(layer_csv), base=base)
+
+
 def build_report(
     dose_csv: Path,
     layer_csv: Path,
     side_csv: Path,
     out_dir: Path,
     stem: str = "report",
+    provenance: Provenance | None = None,
 ) -> dict[str, Path]:
     """Load CSVs, plot, and write ``<stem>.md`` + ``<stem>.html`` (+ PNGs).
 
     Requires ``matplotlib``. Returns the written paths keyed by artefact
     (``markdown``, ``html``, ``dose_png``, ``layer_png``). The markdown
     references the sidecar PNGs; the HTML embeds them so it travels as one file.
+
+    ``provenance`` carries what only the caller knows — source model, hardware,
+    wall-clock. The seed count is derived from the CSVs regardless of what is
+    passed in.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     dose = load_dose_curve(dose_csv)
@@ -786,6 +930,7 @@ def build_report(
         layer=layer,
         layer_analysis=analyze_layers(layer),
         side_effects=side_effects,
+        provenance=provenance_from(dose, layer, base=provenance),
     )
 
     dose_png = plot_dose_response(data)
