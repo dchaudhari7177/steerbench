@@ -26,8 +26,9 @@ _DEFAULT_DOSE_CSV = Path("artifacts/dose_response.csv")
 _DEFAULT_LAYER_CSV = Path("artifacts/layer_sweep.csv")
 
 
-def _summarise_vector(path: Path) -> None:
-    """Load a steering vector and print provenance + per-layer L2 norms.
+def _summarise_vector(path: Path) -> tuple[str | None, str | None]:
+    """Load a steering vector, print provenance + per-layer L2 norms, and return
+    its ``(model_id, repeng_version)`` so they can be stamped on the card.
 
     Imported lazily so the CSV → report path works without torch/gguf.
     """
@@ -43,6 +44,7 @@ def _summarise_vector(path: Path) -> None:
     print(f"  layers       : {len(norms)} ({min(norms)}..{max(norms)})")
     for layer in sorted(norms):
         print(f"    L{layer:<3d} ‖dir‖ = {norms[layer]:.4f}")
+    return vec.model_id, vec.repeng_version
 
 
 def _ensure_side_csv(side_csv: Path | None, out_dir: Path) -> Path:
@@ -95,6 +97,15 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="side-effects CSV (benchmark,unsteered_acc,steered_acc); optional",
     )
+    parser.add_argument(
+        "--hardware",
+        help="GPU/CPU the sweep ran on, stamped on the card (e.g. 'A100-40GB')",
+    )
+    parser.add_argument(
+        "--wall-clock-s",
+        type=float,
+        help="sweep wall-clock in seconds, stamped on the card",
+    )
     parser.add_argument("--out", type=Path, default=Path("report_out"), help="output directory")
     parser.add_argument("--stem", default="report", help="output filename stem")
     parser.add_argument(
@@ -120,8 +131,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.run:
         return _run_modal(args.run, extra)
 
+    model_id: str | None = args.model
+    repeng_version: str | None = None
     if args.vector is not None:
-        _summarise_vector(args.vector)
+        # The vector's own metadata is authoritative; --model is the fallback
+        # for a card rendered from CSVs alone.
+        vector_model_id, repeng_version = _summarise_vector(args.vector)
+        model_id = vector_model_id or model_id
 
     for label, csv_path in (("dose-response", args.dose_csv), ("layer-sweep", args.layer_csv)):
         if not csv_path.exists():
@@ -133,19 +149,35 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"side-effects CSV not found: {args.side_csv}")
 
     side_csv = _ensure_side_csv(args.side_csv, args.out)
+    provenance = report.Provenance(
+        model_id=model_id,
+        repeng_version=repeng_version,
+        hardware=args.hardware,
+        wall_clock_s=args.wall_clock_s,
+    )
     outputs = report.build_report(
         dose_csv=args.dose_csv,
         layer_csv=args.layer_csv,
         side_csv=side_csv,
         out_dir=args.out,
         stem=args.stem,
+        provenance=provenance,
     )
+    stamped = report.summarise_provenance(args.dose_csv, args.layer_csv, base=provenance)
     if args.json:
-        print(json.dumps({kind: str(path) for kind, path in outputs.items()}))
+        payload: dict[str, object] = {kind: str(path) for kind, path in outputs.items()}
+        payload["provenance"] = stamped.as_dict()
+        print(json.dumps(payload))
     else:
         print("[steerbench] wrote:")
         for kind, path in outputs.items():
             print(f"  {kind:9s} {path}")
+        if stamped.below_seed_contract:
+            print(
+                f"[steerbench] warning: {stamped.n_seeds} seed(s) per point, below the "
+                f">= {report.MIN_SEEDS}-seed reproducibility contract",
+                file=sys.stderr,
+            )
     return 0
 
 

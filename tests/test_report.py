@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from steerbench import report as r
 from steerbench.report import (
     MetricStat,
     ReportData,
@@ -369,3 +370,137 @@ def test_no_matplotlib_imported() -> None:
         ],
         check=True,
     )
+
+
+# --------------------------------------------------------------------------- #
+# Provenance / reproducibility block
+# --------------------------------------------------------------------------- #
+
+
+class _FakeVector:
+    """Stands in for a loaded SteeringVector without importing torch/gguf."""
+
+    model_id = "org/fake-7b"
+    repeng_version = "0.4.1"
+
+
+def test_provenance_takes_the_minimum_seed_count(csvs: tuple[Path, Path, Path]) -> None:
+    """The weakest point bounds the claim, so n_seeds is the min, not the mean."""
+    dose_csv, layer_csv, _ = csvs
+    dose = load_dose_curve(dose_csv)
+    layer = load_layer_curve(layer_csv)
+    assert r.min_seeds(dose, layer) == min(p.n_seeds for p in [*dose, *layer])
+
+    prov = r.provenance_from(dose, layer)
+    assert prov.n_seeds == r.min_seeds(dose, layer)
+
+
+def test_provenance_from_recomputes_seeds_and_passes_the_rest_through(
+    csvs: tuple[Path, Path, Path],
+) -> None:
+    """Caller-supplied fields survive; a wrong seed count does not."""
+    dose_csv, layer_csv, _ = csvs
+    dose = load_dose_curve(dose_csv)
+    layer = load_layer_curve(layer_csv)
+
+    base = r.Provenance(
+        n_seeds=999,  # a lie the CSVs disagree with
+        model_id=_FakeVector.model_id,
+        repeng_version=_FakeVector.repeng_version,
+        hardware="A100-40GB",
+        wall_clock_s=612.5,
+    )
+    prov = r.provenance_from(dose, layer, base=base)
+
+    assert prov.n_seeds == r.min_seeds(dose, layer) != 999
+    assert prov.model_id == "org/fake-7b"
+    assert prov.repeng_version == "0.4.1"
+    assert prov.hardware == "A100-40GB"
+    assert prov.wall_clock_s == 612.5
+
+
+def test_provenance_defaults_are_unknown_not_errors() -> None:
+    prov = r.Provenance()
+    rendered = dict(r._provenance_rows(prov))
+    assert rendered["source model"] == "unknown"
+    assert rendered["hardware"] == "unknown"
+    assert rendered["sweep wall-clock"] == "unknown"
+    assert rendered["seeds per point (min)"] == "unknown"
+    # An unknown seed count is not a contract violation.
+    assert prov.below_seed_contract is False
+    assert r._seed_warning(prov) is None
+
+
+@pytest.mark.parametrize(
+    ("n_seeds", "below"),
+    [(1, True), (2, True), (r.MIN_SEEDS, False), (r.MIN_SEEDS + 1, False), (None, False)],
+)
+def test_below_seed_contract_boundary(n_seeds: int | None, below: bool) -> None:
+    assert r.Provenance(n_seeds=n_seeds).below_seed_contract is below
+
+
+def test_provenance_renders_in_markdown_and_html(data: ReportData) -> None:
+    stamped = r.ReportData(
+        dose=data.dose,
+        analysis=data.analysis,
+        layer=data.layer,
+        layer_analysis=data.layer_analysis,
+        side_effects=data.side_effects,
+        provenance=r.Provenance(
+            n_seeds=5,
+            model_id="org/fake-7b",
+            repeng_version="0.4.1",
+            hardware="A100-40GB",
+            wall_clock_s=612.5,
+        ),
+    )
+    md = render_markdown(stamped, "d.png", "l.png")
+    assert "## Reproducibility" in md
+    assert "org/fake-7b" in md and "0.4.1" in md and "A100-40GB" in md
+    assert "612.5 s" in md
+    assert f"5 (contract: ≥ {r.MIN_SEEDS})" in md
+    assert "⚠️" not in md.split("## Reproducibility")[1]  # 5 seeds: no warning
+
+    html = render_html(stamped, FAKE_PNG, FAKE_PNG)
+    assert "<h2>Reproducibility</h2>" in html
+    assert "org/fake-7b" in html and "A100-40GB" in html and "612.5 s" in html
+
+
+def test_low_seed_card_renders_a_visible_warning(data: ReportData) -> None:
+    stamped = r.ReportData(
+        dose=data.dose,
+        analysis=data.analysis,
+        layer=data.layer,
+        layer_analysis=data.layer_analysis,
+        side_effects=data.side_effects,
+        provenance=r.Provenance(n_seeds=1),
+    )
+    md = render_markdown(stamped, "d.png", "l.png")
+    html = render_html(stamped, FAKE_PNG, FAKE_PNG)
+
+    for rendered in (md, html):
+        assert "below the ≥ 3-seed" in rendered or "below the &ge; 3-seed" in rendered
+        assert "⚠️" in rendered.split("Reproducibility")[1]
+    assert 'class="trap"' in html.split("<h2>Reproducibility</h2>")[1]
+
+
+def test_provenance_as_dict_is_machine_readable() -> None:
+    payload = r.Provenance(n_seeds=2, model_id="org/fake-7b", wall_clock_s=1.0).as_dict()
+    assert payload == {
+        "n_seeds": 2,
+        "model_id": "org/fake-7b",
+        "repeng_version": None,
+        "hardware": None,
+        "wall_clock_s": 1.0,
+        "min_seeds": r.MIN_SEEDS,
+        "below_seed_contract": True,
+    }
+
+
+def test_summarise_provenance_agrees_with_the_card(csvs: tuple[Path, Path, Path]) -> None:
+    """--json must report the same seed count the rendered card shows."""
+    dose_csv, layer_csv, _ = csvs
+    base = r.Provenance(hardware="A100-40GB")
+    from_csvs = r.summarise_provenance(dose_csv, layer_csv, base=base)
+    from_curves = r.provenance_from(load_dose_curve(dose_csv), load_layer_curve(layer_csv), base)
+    assert from_csvs == from_curves
