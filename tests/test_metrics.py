@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import socket
 from pathlib import Path
 
@@ -355,3 +356,182 @@ def test_no_optional_deps_imported() -> None:
         """
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+# --------------------------------------------------------------------------- #
+# SIDE EFFECTS — extractor invariants (exhaustive, deterministic, no new dep)
+# --------------------------------------------------------------------------- #
+#
+# The example-based tests above cover representative formats. These pin the
+# *invariants* from the extractor docstrings across the whole input space rather
+# than at sampled points.
+#
+# The space is small enough to enumerate exhaustively (10 letters x 5 wrappers x
+# 10 choice-counts), which is stronger than sampling it randomly, so no
+# property-based dependency is needed. Where a value is genuinely unbounded (a
+# GSM8K number) a seeded generator supplies the cases, so runs stay
+# reproducible.
+
+_LETTERS = "ABCDEFGHIJ"
+
+#: Wrappings the MMLU extractor documents as equivalent. Filler words are
+#: lowercase on purpose: the standalone pattern only matches *uppercase* single
+#: letters, so a stray capitalised word would itself parse as an answer.
+_MMLU_WRAPPERS = (
+    "{letter}",
+    "({letter})",
+    "{letter}.",
+    "Answer: {letter}",
+    "The answer is {letter}",
+    "hmm, {letter}",
+)
+
+
+@pytest.mark.parametrize("num_choices", range(1, len(_LETTERS) + 1))
+@pytest.mark.parametrize("wrapper", _MMLU_WRAPPERS)
+def test_mmlu_every_wrapping_of_a_valid_letter_extracts_the_same_index(
+    wrapper: str, num_choices: int
+) -> None:
+    """Invariant 1: within num_choices, all documented wrappings agree."""
+    for index in range(num_choices):
+        text = wrapper.format(letter=_LETTERS[index])
+        assert extract_mmlu_answer(text, num_choices=num_choices) == index, text
+
+
+@pytest.mark.parametrize("num_choices", range(1, len(_LETTERS)))
+@pytest.mark.parametrize("wrapper", _MMLU_WRAPPERS)
+def test_mmlu_a_letter_beyond_num_choices_is_never_returned(wrapper: str, num_choices: int) -> None:
+    """Invariant 2: out-of-range letters are ignored, not clamped."""
+    for index in range(num_choices, len(_LETTERS)):
+        text = wrapper.format(letter=_LETTERS[index])
+        assert extract_mmlu_answer(text, num_choices=num_choices) is None, text
+
+
+@pytest.mark.parametrize("num_choices", range(1, len(_LETTERS) + 1))
+def test_mmlu_result_is_always_none_or_a_valid_index(num_choices: int) -> None:
+    """Invariant 3: the return value is None or a usable choice index.
+
+    score_mmlu indexes gold answers with this, so a value outside
+    [0, num_choices) would be a silent mis-score. Checked over a fixed corpus of
+    assorted and adversarial completions.
+    """
+    corpus = [
+        "",
+        "I have no idea",
+        "A B C D E F G H I J",
+        "j i h g f e d c b a",
+        "the answer is Z",
+        "Answer: 3",
+        "(K)",
+        "answer",
+        "answer:",
+        "A" * 50,
+        "The answer is A. No wait, the answer is J.",
+        "item42 costs $3",
+        "\n\t  \n",
+        "aAbBcC",
+        "ANSWER IS D",
+    ]
+    rng = random.Random(20260812)  # fixed: reproducible corpus
+    alphabet = _LETTERS + _LETTERS.lower() + " .,()\n:0123456789"
+    corpus += ["".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40))) for _ in range(200)]
+
+    for text in corpus:
+        result = extract_mmlu_answer(text, num_choices=num_choices)
+        assert result is None or 0 <= result < num_choices, (num_choices, text, result)
+
+
+@pytest.mark.parametrize("num_choices", range(2, len(_LETTERS) + 1))
+def test_mmlu_last_standalone_letter_wins(num_choices: int) -> None:
+    """Invariant 4: with several standalone letters, the last valid one wins."""
+    for first in range(num_choices):
+        for last in range(num_choices):
+            if first == last:
+                continue
+            text = f"first {_LETTERS[first]} then {_LETTERS[last]}"
+            assert extract_mmlu_answer(text, num_choices=num_choices) == last, text
+
+
+@pytest.mark.parametrize("num_choices", range(2, len(_LETTERS) + 1))
+def test_mmlu_an_explicit_statement_beats_any_standalone_letter(num_choices: int) -> None:
+    """Invariant 5: explicit 'answer is/:' wins over a standalone letter even
+    when the standalone one appears later — precedence is by kind, not position."""
+    for explicit in range(num_choices):
+        for standalone in range(num_choices):
+            if explicit == standalone:
+                continue
+            before = f"{_LETTERS[standalone]} but the answer is {_LETTERS[explicit]}"
+            after = f"the answer is {_LETTERS[explicit]} then {_LETTERS[standalone]}"
+            assert extract_mmlu_answer(before, num_choices=num_choices) == explicit, before
+            assert extract_mmlu_answer(after, num_choices=num_choices) == explicit, after
+
+
+def _gsm8k_numbers() -> list[int]:
+    """Boundary integers plus a seeded spread, so failures are reproducible."""
+    rng = random.Random(20260812)
+    fixed = [0, 1, 7, 9, 10, 42, 100, 999, 1000, 1001, 10_000, 1_000_000]
+    return fixed + [rng.randint(0, 10_000_000) for _ in range(60)]
+
+
+@pytest.mark.parametrize("number", _gsm8k_numbers())
+def test_gsm8k_marker_always_beats_a_trailing_number(number: int) -> None:
+    """Invariant 6: '#### n' is the gold format and outranks any later number."""
+    decoy = number + 1  # guaranteed different
+    text = f"a lot of reasoning\n#### {number}\nand some trailing prose {decoy}"
+    assert extract_gsm8k_answer(text) == str(number)
+
+
+@pytest.mark.parametrize("number", _gsm8k_numbers())
+def test_gsm8k_currency_commas_and_trailing_dot_normalise_alike(number: int) -> None:
+    """Invariant 7: $, thousands commas and a trailing period are cosmetic."""
+    grouped = f"{number:,}"
+    variants = [
+        f"{number}",
+        grouped,
+        f"${number}",
+        f"${grouped}",
+        f"{grouped}.",
+        f"${grouped}.",
+    ]
+    expected = str(number)
+    for variant in variants:
+        assert extract_gsm8k_answer(f"so the total is {variant}") == expected, variant
+        # ...and identically behind the gold marker.
+        assert extract_gsm8k_answer(f"#### {variant}") == expected, variant
+
+
+@pytest.mark.parametrize("number", _gsm8k_numbers())
+def test_gsm8k_takes_the_last_number_without_a_marker(number: int) -> None:
+    """Invariant 8: absent a marker, the final number wins."""
+    text = f"we start with {number + 1} apples and end with {number}"
+    assert extract_gsm8k_answer(text) == str(number)
+
+
+def test_gsm8k_text_without_a_number_is_none() -> None:
+    """Invariant 9: no digits anywhere means no answer."""
+    rng = random.Random(20260812)
+    alphabet = "abcdefghijklmnopqrstuvwxyz ABCDEFGHIJ.,$#\n"  # deliberately no digits
+    corpus = ["", "no numbers here", "####", "$", "#### no digits", "   \n\t "]
+    corpus += ["".join(rng.choice(alphabet) for _ in range(rng.randint(0, 60))) for _ in range(200)]
+
+    for text in corpus:
+        assert extract_gsm8k_answer(text) is None, text
+
+
+def test_gsm8k_result_is_always_none_or_a_parseable_number() -> None:
+    """Invariant 10: the return value is a canonical numeric string or None.
+
+    score_gsm8k calls float() on it, so anything else would raise there rather
+    than here.
+    """
+    rng = random.Random(20260812)
+    alphabet = "0123456789.,$# abcxyz\n-"
+    corpus = ["", "####", "#### $", "1.2.3", "-", "$,", "1,,2", "....", "-.-", "#### -"]
+    corpus += ["".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40))) for _ in range(300)]
+
+    for text in corpus:
+        result = extract_gsm8k_answer(text)
+        if result is None:
+            continue
+        float(result)  # must not raise
+        assert result == result.strip()
