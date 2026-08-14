@@ -97,8 +97,12 @@ def test_cli_effect_col_reports_a_non_formality_sweep(tmp_path: Path) -> None:
     assert (out / "report.md").read_text() == (reference / "report.md").read_text()
 
 
-def test_cli_effect_col_unknown_column_is_reported(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="missing columns"):
+def test_cli_effect_col_unknown_column_is_reported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A typo here is user input, so it exits 2 with a one-line message like
+    # every other bad argument -- not an uncaught ValueError traceback.
+    with pytest.raises(SystemExit) as exc:
         cli.main(
             [
                 "--dose-csv",
@@ -111,6 +115,36 @@ def test_cli_effect_col_unknown_column_is_reported(tmp_path: Path) -> None:
                 "no_such_column",
             ]
         )
+    assert exc.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "--effect-col 'no_such_column' is not a column" in stderr
+    assert "formality" in stderr  # the available columns are still listed
+    assert "Traceback" not in stderr
+
+
+def test_cli_effect_col_present_in_dose_but_not_layer_is_reported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Both sweeps are read with the same column, so a name that only one of
+    # them carries must be rejected -- and must name which CSV is short.
+    dose = tmp_path / "dose_sentiment.csv"
+    dose.write_text(_DOSE.read_text().replace("formality", "sentiment", 1))
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(
+            [
+                "--dose-csv",
+                str(dose),
+                "--layer-csv",
+                str(_LAYER),
+                "--out",
+                str(tmp_path / "o"),
+                "--effect-col",
+                "sentiment",
+            ]
+        )
+    assert exc.value.code == 2
+    assert "layer-sweep CSV" in capsys.readouterr().err
 
 
 def test_cli_errors_on_missing_csv(tmp_path: Path) -> None:

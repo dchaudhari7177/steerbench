@@ -213,6 +213,18 @@ class _RawRow:
     repetition: float
 
 
+def sweep_columns(path: Path) -> list[str]:
+    """Return the header of a sweep CSV, for callers validating a column name.
+
+    Split out of ``_read_sweep_rows`` so the CLI can check ``--effect-col``
+    against the header up front and report a typo the way it reports every
+    other bad argument (``parser.error`` → exit 2), rather than letting the
+    mid-parse ``ValueError`` reach the user as a traceback.
+    """
+    with path.open(newline="") as fh:
+        return list(csv.DictReader(fh).fieldnames or [])
+
+
 def _read_sweep_rows(
     path: Path, x_column: str, effect_column: str = DEFAULT_EFFECT_COLUMN
 ) -> list[_RawRow]:

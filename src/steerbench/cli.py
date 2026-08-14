@@ -141,6 +141,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.side_csv is not None and not args.side_csv.exists():
         parser.error(f"side-effects CSV not found: {args.side_csv}")
 
+    # A typo in --effect-col is user input, so it gets the same one-line
+    # message + exit 2 as the guards above. Without this it surfaces as an
+    # uncaught ValueError from mid-parse, several frames deep in report.py.
+    for label, csv_path in (("dose-response", args.dose_csv), ("layer-sweep", args.layer_csv)):
+        available = report.sweep_columns(csv_path)
+        if args.effect_col not in available:
+            parser.error(
+                f"--effect-col {args.effect_col!r} is not a column of the {label} CSV "
+                f"{csv_path} (available: {', '.join(sorted(available))})"
+            )
+
     side_csv = _ensure_side_csv(args.side_csv, args.out)
     outputs = report.build_report(
         dose_csv=args.dose_csv,
